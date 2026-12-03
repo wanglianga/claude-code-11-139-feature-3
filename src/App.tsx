@@ -3,6 +3,8 @@ import { WorkbenchStore } from './state/store';
 import { WorkerDspPort } from './state/workerPort';
 import { InProcessDspPort } from './state/inProcessPort';
 import type { DspPort } from './state/ports';
+import { FirStore } from './state/firStore';
+import { WorkerFirDesignPort, InProcessFirDesignPort } from './state/firPort';
 import { useWorkbench } from './hooks/useWorkbench';
 import { AudioPlayer, type PlayMode } from './audio/player';
 import { Toolbar } from './components/Toolbar';
@@ -11,6 +13,7 @@ import { InfoPanel } from './components/InfoPanel';
 import { ComputePanel } from './components/ComputePanel';
 import { PlaybackBar } from './components/PlaybackBar';
 import { ExportPanel } from './components/ExportPanel';
+import { FirStudio } from './components/fir/FirStudio';
 import { parseMono16BitWav, pcmSourceFromSamples } from './dsp/wav';
 import {
   generateDualTone,
@@ -37,6 +40,19 @@ export default function App() {
   const store = storeRef.current;
   const state = useWorkbench(store);
 
+  // FIR 设计区独立端口与仓库：跨页签切换保持规格/系数/结果（改源不丢规格）
+  const firPortRef = useRef<WorkerFirDesignPort | InProcessFirDesignPort | null>(null);
+  if (!firPortRef.current) {
+    try {
+      firPortRef.current = new WorkerFirDesignPort();
+    } catch {
+      firPortRef.current = new InProcessFirDesignPort();
+    }
+  }
+  const firStoreRef = useRef<FirStore | null>(null);
+  if (!firStoreRef.current) firStoreRef.current = new FirStore(firPortRef.current);
+  const firStore = firStoreRef.current;
+
   const playerRef = useRef<AudioPlayer | null>(null);
   if (!playerRef.current) playerRef.current = new AudioPlayer();
   const player = playerRef.current;
@@ -49,6 +65,7 @@ export default function App() {
   const [playMode, setPlayMode] = useState<PlayMode>('source');
   const [loopRange, setLoopRange] = useState<[number, number] | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [tab, setTab] = useState<'repair' | 'fir'>('repair');
 
   useEffect(() => player.onPlayhead((s) => setPlayhead(s)), [player]);
   useEffect(() => {
@@ -184,6 +201,29 @@ export default function App() {
         </p>
       </header>
 
+      <nav className="app-tabs">
+        <button
+          className={`btn ${tab === 'repair' ? 'btn-active' : ''}`}
+          onClick={() => setTab('repair')}
+        >
+          频谱修复工作台（时频掩码）
+        </button>
+        <button
+          className={`btn ${tab === 'fir' ? 'btn-active' : ''}`}
+          onClick={() => {
+            player.stop(); // 离开频谱修复页时停止其固定播放条，避免与 FIR 试听叠加
+            setTab('fir');
+          }}
+        >
+          FIR 低通设计与试听
+        </button>
+        <span className="muted small tab-hint">
+          把一次频谱修复沉淀为可复用低通系数：257 网格核验 · 真实线性 FIR · 系数 JSON 可保存重读
+        </span>
+      </nav>
+
+      {tab === 'repair' ? (
+        <>
       <Toolbar
         state={state}
         onLoadWav={onLoadWav}
@@ -265,6 +305,15 @@ export default function App() {
         onClearLoop={clearLoop}
         onSeek={(s) => player.seek(s)}
       />
+        </>
+      ) : (
+        <FirStudio
+          store={firStore}
+          source={state.source}
+          confirmedOutput={state.confirmed?.output ?? null}
+          onGoRepair={() => setTab('repair')}
+        />
+      )}
     </div>
   );
 }
